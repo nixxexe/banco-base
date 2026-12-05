@@ -20,7 +20,7 @@ const News = db.define('News', {
     newsUrl: { type: DataTypes.STRING }
 });
 
-// Modelo de Posts do Blog (Necessário para o Blog.jsx)
+// Modelo de Posts do Blog
 const Post = db.define('Post', {
     title: { type: DataTypes.STRING, allowNull: false },
     description: { type: DataTypes.TEXT },
@@ -28,13 +28,24 @@ const Post = db.define('Post', {
     imageUrl: { type: DataTypes.STRING }
 });
 
-// Modelo do Usuário (Para o Note e Comentários)
+// Modelo de Posts da Comunidade (Estilo Reddit)
+const CommunityPost = db.define('CommunityPost', {
+    title: { type: DataTypes.STRING, allowNull: false },
+    content: { type: DataTypes.TEXT },
+    topic: { type: DataTypes.STRING, defaultValue: 'Geral' },
+    imageUrl: { type: DataTypes.STRING },
+    date: { type: DataTypes.STRING },
+    userId: { type: DataTypes.INTEGER, allowNull: false },
+    username: { type: DataTypes.STRING, allowNull: false }
+});
+
+// Modelo do Usuário (Para o Note, Comentários e Comunidade)
 const User = db.define('User', {
     username: { type: DataTypes.STRING, allowNull: false, unique: true },
     password: { type: DataTypes.STRING, allowNull: false }
 });
 
-// Modelo das Anotações Pessoais
+// Modelo das Anotações Pessoais (Vinculadas ao Usuário)
 const Note = db.define('Note', {
     title: { type: DataTypes.STRING, allowNull: false },
     content: { type: DataTypes.TEXT },
@@ -42,17 +53,17 @@ const Note = db.define('Note', {
     userId: { type: DataTypes.INTEGER, allowNull: false }
 });
 
-// Modelo de Comentários (Serve tanto para Notícias quanto para Posts do Blog)
+// Modelo de Comentários (Serve para Notícias, Posts do Blog e Comunidade)
 const Comment = db.define('Comment', {
     content: { type: DataTypes.TEXT, allowNull: false },
     date: { type: DataTypes.STRING },
     userId: { type: DataTypes.INTEGER, allowNull: false },
-    username: { type: DataTypes.STRING, allowNull: false }, // Salva o nome para exibir fácil
-    targetType: { type: DataTypes.STRING, allowNull: false }, // 'news' ou 'post'
-    targetId: { type: DataTypes.INTEGER, allowNull: false }   // ID da notícia ou do post
+    username: { type: DataTypes.STRING, allowNull: false },
+    targetType: { type: DataTypes.STRING, allowNull: false }, // 'news', 'post' ou 'community'
+    targetId: { type: DataTypes.INTEGER, allowNull: false }
 });
 
-// Sincroniza o banco de dados (alter: true atualiza tabelas existentes sem apagar dados)
+// Sincroniza o banco de dados
 db.sync({ alter: true });
 
 const api = Express();
@@ -61,6 +72,7 @@ api.use(Cors());
 api.use(Express.json());
 api.use(Express.urlencoded({ extended: true }));
 
+// Função auxiliar para URLs do Google Imagens
 function extractDirectImageUrl(url) {
     if (!url) return '';
     if (url.includes('google.com/imgres')) {
@@ -79,6 +91,7 @@ function extractDirectImageUrl(url) {
 // 2. ROTAS DO SISTEMA DE USUÁRIOS E NOTE
 // ==========================================
 
+// Cadastro de novos usuários
 api.post('/register', async (req, res) => {
     const { username, password } = req.body;
     const cleanUser = username ? String(username).trim() : '';
@@ -101,6 +114,7 @@ api.post('/register', async (req, res) => {
     }
 });
 
+// Login do Usuário Individual
 api.post('/user-login', async (req, res) => {
     const { username, password } = req.body;
     const cleanUser = username ? String(username).trim() : '';
@@ -118,6 +132,7 @@ api.post('/user-login', async (req, res) => {
     }
 });
 
+// Buscar apenas as anotações do usuário logado
 api.get('/notes/user/:userId', async (req, res) => {
     try {
         const notes = await Note.findAll({ 
@@ -130,6 +145,7 @@ api.get('/notes/user/:userId', async (req, res) => {
     }
 });
 
+// Criar nova anotação vinculada ao usuário
 api.post('/notes', async (req, res) => {
     const { title, content, date, userId } = req.body;
 
@@ -145,6 +161,7 @@ api.post('/notes', async (req, res) => {
     }
 });
 
+// Excluir anotação do usuário
 api.delete('/notes/:id/user/:userId', async (req, res) => {
     try {
         const deletedCount = await Note.destroy({ 
@@ -161,10 +178,10 @@ api.delete('/notes/:id/user/:userId', async (req, res) => {
 });
 
 // ==========================================
-// 3. ROTAS DE COMENTÁRIOS (NOTÍCIAS E BLOG)
+// 3. ROTAS DE COMENTÁRIOS (NOTÍCIAS, BLOG E COMUNIDADE)
 // ==========================================
 
-// Buscar todos os comentários (ou filtrar por tipo)
+// Buscar todos os comentários
 api.get('/comments', async (req, res) => {
     try {
         const comments = await Comment.findAll({ order: [['id', 'ASC']] });
@@ -183,7 +200,6 @@ api.post('/comments', async (req, res) => {
     }
 
     try {
-        // Verifica se o usuário realmente existe no banco
         const userExists = await User.findByPk(userId);
         if (!userExists) {
             return res.status(401).json({ error: 'Usuário inválido ou não autenticado' });
@@ -194,7 +210,7 @@ api.post('/comments', async (req, res) => {
             date: new Date().toISOString(),
             userId,
             username: userExists.username,
-            targetType, // 'news' ou 'post'
+            targetType,
             targetId
         });
         res.status(201).json(newComment);
@@ -228,9 +244,80 @@ api.delete('/comments/:id', async (req, res) => {
 });
 
 // ==========================================
-// 4. ROTAS DAS NOTÍCIAS E BLOG (ADMIN)
+// 4. ROTAS DA COMUNIDADE (ESTILO REDDIT)
 // ==========================================
 
+// Listar todos os posts da comunidade
+api.get('/community', async (req, res) => {
+    try {
+        const posts = await CommunityPost.findAll({ order: [['id', 'DESC']] });
+        res.json(posts);
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao buscar posts da comunidade' });
+    }
+});
+
+// Criar post na comunidade (Apenas usuários logados)
+api.post('/community', async (req, res) => {
+    const { title, content, topic, imageUrl, userId, username } = req.body;
+
+    if (!userId || !username || !title) {
+        return res.status(400).json({ error: 'Título e usuário logado são obrigatórios' });
+    }
+
+    try {
+        const userExists = await User.findByPk(userId);
+        if (!userExists) {
+            return res.status(401).json({ error: 'Usuário inválido' });
+        }
+
+        const cleanImageUrl = extractDirectImageUrl(imageUrl);
+        const newPost = await CommunityPost.create({
+            title: String(title).trim(),
+            content: content ? String(content).trim() : '',
+            topic: topic || 'Geral',
+            imageUrl: cleanImageUrl,
+            date: new Date().toISOString(),
+            userId,
+            username: userExists.username
+        });
+
+        res.status(201).json(newPost);
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao criar publicação' });
+    }
+});
+
+// Deletar post da comunidade (Autor do post ou Admin)
+api.delete('/community/:id', async (req, res) => {
+    const { userId, adminPassword } = req.body;
+
+    try {
+        const post = await CommunityPost.findByPk(req.params.id);
+        if (!post) {
+            return res.status(404).json({ error: 'Publicação não encontrada' });
+        }
+
+        const isOwner = userId && Number(post.userId) === Number(userId);
+        const isAdmin = adminPassword && String(adminPassword).trim() === "admin123";
+
+        if (!isOwner && !isAdmin) {
+            return res.status(403).json({ error: 'Sem permissão para excluir esta publicação' });
+        }
+
+        await post.destroy();
+        await Comment.destroy({ where: { targetType: 'community', targetId: req.params.id } });
+        res.status(200).send('Publicação excluída');
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao excluir publicação' });
+    }
+});
+
+// ==========================================
+// 5. ROTAS DAS NOTÍCIAS E BLOG (ADMIN)
+// ==========================================
+
+// Login Geral do Admin
 api.post('/login', (req, res) => {
     const inputPassword = req.body && req.body.password ? String(req.body.password).trim() : '';
 
@@ -345,6 +432,7 @@ api.delete('/posts/:id', async (req, res) => {
     }
 });
 
+// Inicialização do Servidor
 api.listen(3000, () => {
     console.log('🚀 Servidor rodando na porta 3000');
 });
