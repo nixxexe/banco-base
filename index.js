@@ -36,13 +36,16 @@ const CommunityPost = db.define('CommunityPost', {
     imageUrl: { type: DataTypes.STRING },
     date: { type: DataTypes.STRING },
     userId: { type: DataTypes.INTEGER, allowNull: false },
-    username: { type: DataTypes.STRING, allowNull: false }
+    username: { type: DataTypes.STRING, allowNull: false },
+    userAvatar: { type: DataTypes.STRING }
 });
 
-// Modelo do Usuário (Para o Note, Comentários e Comunidade)
+// Modelo do Usuário
 const User = db.define('User', {
     username: { type: DataTypes.STRING, allowNull: false, unique: true },
-    password: { type: DataTypes.STRING, allowNull: false }
+    password: { type: DataTypes.STRING, allowNull: false },
+    avatarUrl: { type: DataTypes.STRING },
+    bio: { type: DataTypes.TEXT, defaultValue: '' }
 });
 
 // Modelo das Anotações Pessoais (Vinculadas ao Usuário)
@@ -59,6 +62,7 @@ const Comment = db.define('Comment', {
     date: { type: DataTypes.STRING },
     userId: { type: DataTypes.INTEGER, allowNull: false },
     username: { type: DataTypes.STRING, allowNull: false },
+    userAvatar: { type: DataTypes.STRING },
     targetType: { type: DataTypes.STRING, allowNull: false }, // 'news', 'post' ou 'community'
     targetId: { type: DataTypes.INTEGER, allowNull: false }
 });
@@ -88,12 +92,12 @@ function extractDirectImageUrl(url) {
 }
 
 // ==========================================
-// 2. ROTAS DO SISTEMA DE USUÁRIOS E NOTE
+// 2. ROTAS DO SISTEMA DE USUÁRIOS, PERFIL E NOTE
 // ==========================================
 
-// Cadastro de novos usuários
+// Cadastro de novos usuários com Foto de Perfil
 api.post('/register', async (req, res) => {
-    const { username, password } = req.body;
+    const { username, password, avatarUrl } = req.body;
     const cleanUser = username ? String(username).trim() : '';
     const cleanPass = password ? String(password).trim() : '';
 
@@ -107,8 +111,25 @@ api.post('/register', async (req, res) => {
             return res.status(400).json({ error: 'Nome de usuário já está em uso' });
         }
 
-        const newUser = await User.create({ username: cleanUser, password: cleanPass });
-        res.status(201).json({ id: newUser.id, username: newUser.username });
+        const defaultAvatar = `https://api.dicebear.com/9.x/bottts-neutral/svg?seed=${encodeURIComponent(cleanUser)}`;
+        const cleanAvatar = avatarUrl && String(avatarUrl).trim()
+            ? extractDirectImageUrl(String(avatarUrl).trim())
+            : defaultAvatar;
+
+        const newUser = await User.create({
+            username: cleanUser,
+            password: cleanPass,
+            avatarUrl: cleanAvatar,
+            bio: ''
+        });
+
+        res.status(201).json({
+            id: newUser.id,
+            username: newUser.username,
+            avatarUrl: newUser.avatarUrl,
+            bio: newUser.bio,
+            createdAt: newUser.createdAt
+        });
     } catch (err) {
         res.status(500).json({ error: 'Erro ao cadastrar usuário' });
     }
@@ -123,7 +144,14 @@ api.post('/user-login', async (req, res) => {
     try {
         const user = await User.findOne({ where: { username: cleanUser, password: cleanPass } });
         if (user) {
-            return res.json({ id: user.id, username: user.username });
+            const fallbackAvatar = `https://api.dicebear.com/9.x/bottts-neutral/svg?seed=${encodeURIComponent(user.username)}`;
+            return res.json({
+                id: user.id,
+                username: user.username,
+                avatarUrl: user.avatarUrl || fallbackAvatar,
+                bio: user.bio || '',
+                createdAt: user.createdAt
+            });
         } else {
             return res.status(401).json({ error: 'Usuário ou senha incorretos' });
         }
@@ -132,12 +160,128 @@ api.post('/user-login', async (req, res) => {
     }
 });
 
+// Buscar perfil público por username
+api.get('/users/:username', async (req, res) => {
+    try {
+        const user = await User.findOne({
+            where: { username: req.params.username },
+            attributes: ['id', 'username', 'avatarUrl', 'bio', 'createdAt']
+        });
+
+        if (!user) {
+            return res.status(404).json({ error: 'Usuário não encontrado' });
+        }
+
+        const userPosts = await CommunityPost.findAll({
+            where: { userId: user.id },
+            order: [['id', 'DESC']]
+        });
+
+        const commentsCount = await Comment.count({
+            where: { userId: user.id }
+        });
+
+        res.json({
+            user,
+            posts: userPosts,
+            commentsCount
+        });
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao carregar perfil do usuário' });
+    }
+});
+
+// Editar perfil do próprio usuário (Nome, Senha, Foto, Descrição)
+api.put('/users/:id', async (req, res) => {
+    const { currentPassword, newUsername, newPassword, avatarUrl, bio } = req.body;
+
+    try {
+        const user = await User.findByPk(req.params.id);
+        if (!user) {
+            return res.status(404).json({ error: 'Usuário não encontrado' });
+        }
+
+        if (!currentPassword || String(currentPassword).trim() !== user.password) {
+            return res.status(401).json({ error: 'Senha atual incorreta' });
+        }
+
+        const cleanNewUser = newUsername ? String(newUsername).trim() : user.username;
+        if (!cleanNewUser) {
+            return res.status(400).json({ error: 'O nome de usuário não pode ficar vazio' });
+        }
+
+        if (cleanNewUser !== user.username) {
+            const exists = await User.findOne({ where: { username: cleanNewUser } });
+            if (exists) {
+                return res.status(400).json({ error: 'Este nome de usuário já está em uso' });
+            }
+        }
+
+        const cleanAvatar = avatarUrl && String(avatarUrl).trim()
+            ? extractDirectImageUrl(String(avatarUrl).trim())
+            : user.avatarUrl;
+
+        user.username = cleanNewUser;
+        if (newPassword && String(newPassword).trim()) {
+            user.password = String(newPassword).trim();
+        }
+        user.avatarUrl = cleanAvatar;
+        user.bio = bio !== undefined ? String(bio).trim() : user.bio;
+
+        await user.save();
+
+        await CommunityPost.update(
+            { username: user.username, userAvatar: user.avatarUrl },
+            { where: { userId: user.id } }
+        );
+        await Comment.update(
+            { username: user.username, userAvatar: user.avatarUrl },
+            { where: { userId: user.id } }
+        );
+
+        res.json({
+            id: user.id,
+            username: user.username,
+            avatarUrl: user.avatarUrl,
+            bio: user.bio,
+            createdAt: user.createdAt
+        });
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao atualizar perfil' });
+    }
+});
+
+// Deletar conta do próprio usuário
+api.delete('/users/:id', async (req, res) => {
+    const { password } = req.body;
+
+    try {
+        const user = await User.findByPk(req.params.id);
+        if (!user) {
+            return res.status(404).json({ error: 'Usuário não encontrado' });
+        }
+
+        if (!password || String(password).trim() !== user.password) {
+            return res.status(401).json({ error: 'Senha incorreta para excluir a conta' });
+        }
+
+        await Note.destroy({ where: { userId: user.id } });
+        await CommunityPost.destroy({ where: { userId: user.id } });
+        await Comment.destroy({ where: { userId: user.id } });
+        await user.destroy();
+
+        res.status(200).send('Conta excluída com sucesso');
+    } catch (err) {
+        res.status(500).json({ error: 'Erro ao excluir conta' });
+    }
+});
+
 // Buscar apenas as anotações do usuário logado
 api.get('/notes/user/:userId', async (req, res) => {
     try {
-        const notes = await Note.findAll({ 
+        const notes = await Note.findAll({
             where: { userId: req.params.userId },
-            order: [['id', 'DESC']] 
+            order: [['id', 'DESC']]
         });
         res.json(notes);
     } catch (err) {
@@ -164,8 +308,8 @@ api.post('/notes', async (req, res) => {
 // Excluir anotação do usuário
 api.delete('/notes/:id/user/:userId', async (req, res) => {
     try {
-        const deletedCount = await Note.destroy({ 
-            where: { id: req.params.id, userId: req.params.userId } 
+        const deletedCount = await Note.destroy({
+            where: { id: req.params.id, userId: req.params.userId }
         });
         if (deletedCount > 0) {
             res.status(200).send('Anotação deletada');
@@ -205,11 +349,13 @@ api.post('/comments', async (req, res) => {
             return res.status(401).json({ error: 'Usuário inválido ou não autenticado' });
         }
 
+        const fallbackAvatar = `https://api.dicebear.com/9.x/bottts-neutral/svg?seed=${encodeURIComponent(userExists.username)}`;
         const newComment = await Comment.create({
             content: String(content).trim(),
             date: new Date().toISOString(),
             userId,
             username: userExists.username,
+            userAvatar: userExists.avatarUrl || fallbackAvatar,
             targetType,
             targetId
         });
@@ -272,6 +418,7 @@ api.post('/community', async (req, res) => {
         }
 
         const cleanImageUrl = extractDirectImageUrl(imageUrl);
+        const fallbackAvatar = `https://api.dicebear.com/9.x/bottts-neutral/svg?seed=${encodeURIComponent(userExists.username)}`;
         const newPost = await CommunityPost.create({
             title: String(title).trim(),
             content: content ? String(content).trim() : '',
@@ -279,7 +426,8 @@ api.post('/community', async (req, res) => {
             imageUrl: cleanImageUrl,
             date: new Date().toISOString(),
             userId,
-            username: userExists.username
+            username: userExists.username,
+            userAvatar: userExists.avatarUrl || fallbackAvatar
         });
 
         res.status(201).json(newPost);
@@ -347,13 +495,13 @@ api.post('/news', async (req, res) => {
 
     try {
         const cleanImageUrl = extractDirectImageUrl(imageUrl);
-        const newNews = await News.create({ 
-            title, 
-            category: category || 'Geral', 
-            description, 
-            date, 
-            imageUrl: cleanImageUrl, 
-            newsUrl 
+        const newNews = await News.create({
+            title,
+            category: category || 'Geral',
+            description,
+            date,
+            imageUrl: cleanImageUrl,
+            newsUrl
         });
         res.status(201).json(newNews);
     } catch (err) {
